@@ -3436,4 +3436,12 @@ var en = map[string]string{
 	"切回「卡片内容」输入文字或图片，这里将实时预览卡片效果…": "Switch to \"Card Content\" to edit text or images and preview live here…",
 	"出处显示名":        "Source label",
 	"定位 (page=12)": "Locator (page=12)",
+	"固定目录":         "Pin Outline",
+	"取消固定，收起为线条大纲": "Unpin and collapse to line TOC",
+	"全部折叠子层级":      "Collapse all sub-levels",
+	"全部展开子层级":      "Expand all sub-levels",
+	"折叠子层级":        "Collapse sub-levels",
+	"展开子层级":        "Expand sub-levels",
+	"悬停查看大纲，点击固定":  "Hover to preview outline, click to pin",
+	"文档大纲":         "Document Outline",
 }

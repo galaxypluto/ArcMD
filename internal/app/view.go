@@ -253,6 +253,7 @@ func (a *App) windowContents(c *ui.Context, lookRev *ui.Signal[uint64]) {
 	a.modalView(func() bool { return a.cardModal.open }, a.cardModalView)
 	a.modalView(func() bool { return a.cardPicker.open }, a.cardPickerView)
 	a.modalView(func() bool { return a.cardDeleteModal.open }, a.cardDeleteModalView)
+	a.modalView(func() bool { return a.cardLightbox.IsOpen() }, a.cardLightboxView)
 	a.modalView(func() bool { return a.newModal.open }, a.newModalView)
 	a.modalView(func() bool { return a.webClipModal.open }, a.webClipModalView)
 	a.updateToast()
@@ -441,6 +442,12 @@ func (a *App) maintainDocuments(c *ui.Context) {
 		}
 		if d.justSaved {
 			d.justSaved = false
+			if d.isMDZ() {
+				if full, err := resolveFile(d.space, d.rel); err == nil {
+					a.markSelfWrite(full)
+				}
+				a.flushMDZNotice(d)
+			}
 			if d.space != nil {
 				a.onDocumentSaved(d.space.ID)
 				if !d.isDatabase() {

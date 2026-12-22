@@ -598,7 +598,7 @@ func (e *Editor) bodyContextMenu(surface ui.Element, o Options, read func() stri
 		}
 		t := c.Theme()
 		pal := glassMenuColors(t, e.page)
-		hasSelection := e.Anchor != e.Caret || len(e.blocks.ids) > 0
+		hasSelection := e.Anchor != e.Caret || len(e.blocks.ids) > 0 || e.tableCellSel.ok
 		noContent := e.Len() == 0 && len(e.blocks.ids) == 0
 
 		// Resolve block background target: multi-block selection or caret block.
@@ -714,7 +714,7 @@ func (e *Editor) bodyContextMenu(surface ui.Element, o Options, read func() stri
 					if name == "" {
 						name = imageName(src)
 					}
-					e.openImageLightbox("", name, imgCtx.res, imgCtx.origin, src, o)
+					e.openInlineImageLightbox(imgCtx.at, name, imgCtx.res, imgCtx.origin, src, o)
 				})
 			} else if isRemote && o.ReloadImage != nil {
 				hasViewGroup = true
@@ -806,7 +806,7 @@ func (e *Editor) bodyContextMenu(surface ui.Element, o Options, read func() stri
 			}
 
 			// 3. Edit & replace.
-			canTransform := !e.ReadOnly && o.TransformImage != nil && imgCtx.res.Local && imgCtx.res.Bitmap != nil && len(imgCtx.res.Frames) == 0
+			canTransform := !e.ReadOnly && o.EditImage != nil && imgCtx.res.Local && imgCtx.res.Bitmap != nil && len(imgCtx.res.Frames) == 0
 			if !e.ReadOnly && (imgCtx.link != "" || canTransform || o.ReplaceInlineImage != nil) {
 				glassMenuSeparator(pal)
 				if imgCtx.link != "" {
@@ -820,32 +820,32 @@ func (e *Editor) bodyContextMenu(surface ui.Element, o Options, read func() stri
 						{
 							it, _ := menuRow(m.Item(), iconRotateCw, s.Color{}, i18n.T("顺时针旋转 90°"), "", false, false)
 							it.OnClick(func() {
-								o.TransformImage("", imgCtx.at, src, ImageRotateCW)
+								o.transformImage("", imgCtx.at, src, ImageRotateCW)
 							})
 						}
 						{
 							it, _ := menuRow(m.Item(), iconRotateCcw, s.Color{}, i18n.T("逆时针旋转 90°"), "", false, false)
 							it.OnClick(func() {
-								o.TransformImage("", imgCtx.at, src, ImageRotateCCW)
+								o.transformImage("", imgCtx.at, src, ImageRotateCCW)
 							})
 						}
 						{
 							it, _ := menuRow(m.Item(), iconRefreshCW, s.Color{}, i18n.T("旋转 180°"), "", false, false)
 							it.OnClick(func() {
-								o.TransformImage("", imgCtx.at, src, ImageRotate180)
+								o.transformImage("", imgCtx.at, src, ImageRotate180)
 							})
 						}
 						glassMenuSeparator(pal)
 						{
 							it, _ := menuRow(m.Item(), iconFlipHorizontal, s.Color{}, i18n.T("水平翻转"), "", false, false)
 							it.OnClick(func() {
-								o.TransformImage("", imgCtx.at, src, ImageFlipH)
+								o.transformImage("", imgCtx.at, src, ImageFlipH)
 							})
 						}
 						{
 							it, _ := menuRow(m.Item(), iconFlipVertical, s.Color{}, i18n.T("垂直翻转"), "", false, false)
 							it.OnClick(func() {
-								o.TransformImage("", imgCtx.at, src, ImageFlipV)
+								o.transformImage("", imgCtx.at, src, ImageFlipV)
 							})
 						}
 					})
@@ -868,13 +868,13 @@ func (e *Editor) bodyContextMenu(surface ui.Element, o Options, read func() stri
 				glassMenuSeparator(pal)
 				if imgCtx.res.Local {
 					if o.RevealImage != nil {
-						revIt, _ := menuRow(m.Item(), iconExternalLink, s.Color{}, i18n.T("在文件夹中显示"), "", false, false)
+						revIt, _ := menuRow(m.Item(), iconFolderOpen, s.Color{}, i18n.T("在文件夹中显示"), "", false, false)
 						revIt.OnClick(func() {
 							o.RevealImage(src)
 						})
 					}
 					if o.OpenImageExternal != nil {
-						openExtIt, _ := menuRow(m.Item(), iconFolderOpen, s.Color{}, i18n.T("用默认应用打开"), "", false, false)
+						openExtIt, _ := menuRow(m.Item(), iconExternalLink, s.Color{}, i18n.T("用默认应用打开"), "", false, false)
 						openExtIt.OnClick(func() {
 							o.OpenImageExternal(src)
 						})
@@ -1052,6 +1052,32 @@ func (e *Editor) bodyContextMenu(surface ui.Element, o Options, read func() stri
 		}
 
 		if !e.ReadOnly && len(e.blocks.ids) == 0 {
+			if leaf := e.Engine.LeafAt(e.Caret); leaf.Block != nil && leaf.Block.Kind == "cell" {
+				if table, _, _, ok := e.Engine.CellAt(leaf.Block.ID); ok && table != nil {
+					glassMenuSeparator(pal)
+					tableID, cellID := table.ID, leaf.Block.ID
+					selCell, _ := menuRow(m.Item(), iconTable, s.Color{}, i18n.T("选中单元格"), "", false, false)
+					selCell.OnClick(func() {
+						e.SelectTableCell(tableID, cellID)
+						e.Focus()
+					})
+					hdrItem, _ := menuRowOpts(m.Item(), iconTableHeader, i18n.T("标题行"), bodyMenuRowOpts{checked: document.TableHasHeader(table)})
+					hdrItem.OnClick(func() {
+						e.Engine.SetTableHeader(tableID, table.NoHeader)
+						e.sync()
+						e.Focus()
+					})
+					if document.TableHasCustomSize(table) {
+						resetLabel := tableResetSizeLabel(table)
+						resetItem, _ := menuRow(m.Item(), iconRotateCcw, s.Color{}, resetLabel, "", false, false)
+						resetItem.OnClick(func() {
+							e.Engine.ResetTableSize(tableID)
+							e.sync()
+							e.Focus()
+						})
+					}
+				}
+			}
 			var codeBlock *document.Block
 			if e.contextCodeID != "" {
 				codeBlock = e.blockByID(e.contextCodeID)

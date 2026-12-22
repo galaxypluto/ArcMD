@@ -28,6 +28,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/imagecodec"
+	"github.com/Ciao1019/ArcMD/internal/mdz"
 	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/vault"
@@ -71,6 +72,8 @@ type document struct {
 	mdz              *mdzState
 	mdzModNano       int64
 	mdzSize          int64
+	mdzHash          [32]byte
+	mdzHashKnown     bool
 	version          uint64
 	edited           time.Time
 	editInputAt      time.Time
@@ -203,6 +206,7 @@ type document struct {
 	imgCache             map[string]cachedImage
 	imgDims              map[string]cachedImageDim
 	imgClock             uint64
+	cardViewport         *cardImageViewport
 	suspendWhenUnmounted bool
 	// Read-only card previews have no resident editor. Rebuild their retained
 	// views when an asynchronous image load finishes.
@@ -284,6 +288,10 @@ func openDocument(sp *space.Space, rel, text string, preferSource bool) *documen
 // setDocumentReadOnly handles explicit lock actions. Temporary editors and
 // intrinsically read-only viewers never write a document preference.
 func (a *App) setDocumentReadOnly(d *document, on bool) {
+	if d.isMDZ() {
+		a.setMDZReadOnly(d, on)
+		return
+	}
 	if d.isWhiteboard() {
 		d.boardReadOnly = on
 	} else {
@@ -375,6 +383,9 @@ func (d *document) cachedSourceCaretLine() int {
 }
 
 func (d *document) isArcmd() bool { return strings.EqualFold(path.Ext(d.rel), ".arcmd") }
+func (d *document) supportsThreeWayMerge() bool {
+	return d != nil && !d.isWhiteboard() && !d.isDatabase() && !d.isPDF() && !d.isBook() && !d.isMDZ()
+}
 func (d *document) title() string { return vault.Title(d.rel) }
 func (d *document) text() string {
 	if d.isPDF() || d.isBook() || d.isMDZ() {
@@ -437,7 +448,7 @@ func (d *document) toolbarRichEditor() *editor.Editor {
 // hasLiveEdits covers committed edits, an IME composition, a save in flight,
 // and unresolved changes on disk. Keep this editor attached across navigation.
 func (d *document) hasLiveEdits() bool {
-	return d.conflict || d.missing || d.saving || d.sourceModeComposing() || d.ed != nil && d.ed.Composing() || d.hasUnsavedChanges()
+	return d.conflict || d.missing || d.saving || d.sourceModeComposing() || d.mdzComposing() || d.ed != nil && d.ed.Composing() || d.hasUnsavedChanges()
 }
 
 func (d *document) sourceModeComposing() bool {
@@ -698,8 +709,11 @@ func (d *document) hasUnsavedChanges() bool {
 // already dirty); other changes re-evaluate against the baseline once and
 // re-arm leaf-level tracking when the skeleton matches.
 func (d *document) dirty() bool {
-	if d.loadErr != nil || d.isPDF() || d.isBook() || d.isMDZ() {
+	if d.loadErr != nil || d.isPDF() || d.isBook() {
 		return false
+	}
+	if d.isMDZ() {
+		return d.mdzDirty()
 	}
 	if d.isWhiteboard() {
 		if rev := d.board.Revision(); !d.dirtyKnown || rev != d.dirtyRev {
@@ -942,6 +956,15 @@ type asyncSaveResult struct {
 	arcmd            bool
 	board            bool
 	db               bool
+	mdz              bool
+	mdzArchive       *mdz.Archive
+	mdzSnapPath      string
+	mdzModNano       int64
+	mdzSize          int64
+	mdzHash          [32]byte
+	mdzSavedPages    map[string]mdzSavedPageState
+	mdzSavedAssets   map[string][]byte
+	mdzSkipped       int
 	source           bool
 	sourceText       string
 	lineEnding       editor.LineEnding
@@ -956,6 +979,8 @@ type asyncSaveResult struct {
 }
 
 type cachedImage struct {
+	full           string
+	request        *byte
 	modNano        int64
 	size           int64
 	loading        bool
@@ -972,8 +997,11 @@ type cachedImageDim struct {
 
 // changed hashes the document and compares it with the saved baseline.
 func (d *document) changed() bool {
-	if d.isPDF() || d.isBook() || d.isMDZ() {
+	if d.isPDF() || d.isBook() {
 		return false
+	}
+	if d.isMDZ() {
+		return d.mdzDirty()
 	}
 	if d.isWhiteboard() {
 		return d.board.Scene.Digest() != d.boardBaseline
@@ -1130,6 +1158,10 @@ func (d *document) waitAsyncSave() {
 func (d *document) applyAsyncSave(res asyncSaveResult) {
 	d.saving = false
 	d.saveDone = nil
+	if res.mdz {
+		d.applyMDZSave(res)
+		return
+	}
 	switch {
 	case res.unchanged:
 		d.saveErr = nil
@@ -1319,8 +1351,11 @@ func (d *document) write(force bool) error {
 			return errMissing
 		}
 	}
-	if d.isPDF() || d.isBook() || d.isMDZ() {
+	if d.isPDF() || d.isBook() {
 		return nil
+	}
+	if d.isMDZ() {
+		return d.writeMDZ(force)
 	}
 	if d.isWhiteboard() {
 		return d.writeWhiteboard(force)
@@ -1552,7 +1587,7 @@ func (d *document) viewKey() string {
 
 func (d *document) autosaveWith(post func(func()), wake func(time.Duration)) {
 	c := ui.Current()
-	if d.isPDF() || d.isBook() || d.isMDZ() {
+	if d.isPDF() || d.isBook() {
 		return
 	}
 	d.pollAsyncSave()
@@ -1565,6 +1600,9 @@ func (d *document) autosaveWith(post func(func()), wake func(time.Duration)) {
 	if d.isDatabase() {
 		ver = d.dbView.Version()
 	}
+	if d.isMDZ() {
+		ver = d.mdzVersion()
+	}
 	if ver != d.version {
 		edited := c.Now()
 		if d.editInputVer == ver && !d.editInputAt.IsZero() && !d.editInputAt.After(edited) {
@@ -1572,7 +1610,7 @@ func (d *document) autosaveWith(post func(func()), wake func(time.Duration)) {
 		}
 		d.version, d.edited = ver, edited
 	}
-	if d.saving || d.conflict || d.missing || d.sourceModeComposing() || d.saveErr != nil && d.version == d.failedVersion {
+	if d.saving || d.conflict || d.missing || d.sourceModeComposing() || d.mdzComposing() || d.saveErr != nil && d.version == d.failedVersion {
 		return
 	}
 	if !d.dirty() {
@@ -1581,7 +1619,11 @@ func (d *document) autosaveWith(post func(func()), wake func(time.Duration)) {
 		}
 		return
 	}
-	if wait := autosaveDelay - c.Now().Sub(d.edited); wait > 0 {
+	delay := autosaveDelay
+	if d.isMDZ() {
+		delay = mdzAutosaveDelay
+	}
+	if wait := delay - c.Now().Sub(d.edited); wait > 0 {
 		wake(wait)
 		return
 	}
@@ -1596,6 +1638,10 @@ func (d *document) autosaveWith(post func(func()), wake func(time.Duration)) {
 
 func (d *document) startAsyncAutosave(post func(func())) {
 	if d.loadErr != nil {
+		return
+	}
+	if d.isMDZ() {
+		d.startAsyncMDZAutosave(post)
 		return
 	}
 	d.ed.FlushNoteSection()
@@ -2130,6 +2176,9 @@ func (d *document) trimImages(keep map[string]bool) []string {
 			break
 		}
 		rasterBytes -= bitmapBytes(d.imgCache[c.url].resource)
+		if d.cardViewport != nil {
+			delete(d.imgDims, d.imgCache[c.url].full)
+		}
 		delete(d.imgCache, c.url)
 		evicted = append(evicted, c.url)
 	}
@@ -2223,11 +2272,11 @@ func (d *document) thumbImageResource(url string) editor.ImageResource {
 	if d.imgCache == nil {
 		d.imgCache = make(map[string]cachedImage)
 	}
-	if c, ok := d.imgCache[url]; ok && c.modNano == modNano && c.size == size {
+	if c, ok := d.imgCache[url]; ok && c.full == full && c.modNano == modNano && c.size == size {
 		return c.resource
 	}
 	res := decodeLocalImageThumb(full)
-	d.imgCache[url] = cachedImage{modNano: modNano, size: size, resource: res}
+	d.imgCache[url] = cachedImage{full: full, modNano: modNano, size: size, resource: res}
 	return res
 }
 
@@ -2245,11 +2294,28 @@ func decodeRawImageFile(full string) image.Image {
 	if err != nil || !finfo.Mode().IsRegular() {
 		return nil
 	}
+	// Native editing uses the same upright coordinates as MyGo's preview.
+	// Check dimensions before allocating buffers for decoded and edited pixels.
+	head := make([]byte, min(finfo.Size(), int64(64<<10)))
+	n, _ := io.ReadFull(f, head)
+	head = head[:n]
+	if !imagecodec.IsAnimatedWebP(head) {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil
+		}
+		cfg, _, err := image.DecodeConfig(io.LimitReader(f, maxLocalImageBytes))
+		if err != nil || cfg.Height <= 0 || cfg.Width <= 0 || cfg.Width > imagecodec.MaxAnimationCanvasPixels/cfg.Height {
+			return nil
+		}
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil
+	}
 	img, _, err := imagecodec.Decode(io.LimitReader(f, maxLocalImageBytes))
 	if err != nil {
 		return nil
 	}
-	return img
+	return applyEXIFOrientation(img, jpegOrientation(head))
 }
 
 func (d *document) rawImage(url string) image.Image {
@@ -2293,8 +2359,95 @@ func (d *document) clearImageCache(url string) {
 	if d.imgCache != nil {
 		delete(d.imgCache, url)
 	}
-	if full, err := d.displayImage(url); err == nil && d.imgDims != nil {
-		delete(d.imgDims, full)
+	if d.imgDims != nil {
+		delete(d.imgDims, url)
+		if full, err := d.displayImage(url); err == nil {
+			delete(d.imgDims, full)
+		}
+	}
+}
+
+func (d *document) hasCachedImage(key string) bool {
+	if d == nil || key == "" {
+		return false
+	}
+	if _, ok := d.imgCache[key]; ok {
+		return true
+	}
+	if _, ok := d.imgDims[key]; ok {
+		return true
+	}
+	return false
+}
+
+// isCachedImageFresh reports whether key in d.imgCache already holds a decoded
+// visual whose mtime and byte size match the current file at full.
+func (d *document) isCachedImageFresh(key, full string) bool {
+	if d == nil || key == "" || full == "" {
+		return false
+	}
+	c, ok := d.imgCache[key]
+	if !ok || c.loading || !c.resource.HasVisual() {
+		return false
+	}
+	info, err := os.Stat(full)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	return c.modNano == info.ModTime().UnixNano() && c.size == info.Size()
+}
+
+// seedImageCache pre-populates d's image cache for key with an already-rendered
+// image matching the on-disk file at full, preventing an async reload flash or
+// blank frame after an in-place crop, rotation, flip, or annotation overwrite.
+func (d *document) seedImageCache(key, full string, img image.Image) {
+	if d == nil || d.closed.Load() || key == "" || full == "" || img == nil {
+		return
+	}
+	info, err := os.Stat(full)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	if d.imgCache == nil {
+		d.imgCache = make(map[string]cachedImage)
+	}
+	if d.imgDims == nil {
+		d.imgDims = make(map[string]cachedImageDim)
+	}
+	modNano, size := info.ModTime().UnixNano(), info.Size()
+	d.imgDims[full] = cachedImageDim{modNano: modNano, size: size, width: w, height: h}
+	d.imgCache[key] = cachedImage{
+		full:     full,
+		modNano:  modNano,
+		size:     size,
+		lastUsed: d.imgClock,
+		resource: editor.ImageResource{
+			Bitmap:   ui.NewBitmap(img),
+			Width:    w,
+			Height:   h,
+			Local:    true,
+			LoadedAt: time.Now(),
+		},
+	}
+	d.trimCardImages(key)
+}
+
+// Card holders are shared across views and never pass through the document
+// viewport trimmer. Evict on completion, including newly seeded edits.
+func (d *document) trimCardImages(key string) {
+	if d.cardViewport != nil {
+		keep := d.cardViewport.visible
+		pinned := keep[key]
+		keep[key] = true
+		d.trimImages(keep)
+		if !pinned {
+			delete(keep, key)
+		}
 	}
 }
 
@@ -2316,7 +2469,7 @@ func (d *document) imageResourceFrom(full, url string, post func(func())) editor
 	if d == nil || d.closed.Load() {
 		return editor.ImageResource{}
 	}
-	if post == nil {
+	if post == nil && d.cardViewport == nil {
 		return decodeLocalImageSync(full)
 	}
 	info, err := os.Stat(full)
@@ -2334,12 +2487,18 @@ func (d *document) imageResourceFrom(full, url string, post func(func())) editor
 	if d.imgCache == nil {
 		d.imgCache = make(map[string]cachedImage)
 	}
-	if c, ok := d.imgCache[url]; ok && c.modNano == modNano && c.size == size {
+	if c, ok := d.imgCache[url]; ok && c.full == full && c.modNano == modNano && c.size == size {
 		c.lastUsed = d.imgClock
 		d.imgCache[url] = c
 		return c.resource
 	}
 
+	if post == nil {
+		res := decodeLocalImageSync(full)
+		d.imgCache[url] = cachedImage{full: full, modNano: modNano, size: size, resource: res}
+		d.trimCardImages(url)
+		return res
+	}
 	w, h := d.probeLocalImageDims(full, modNano, size)
 	placeholder := editor.ImageResource{
 		Width:   w,
@@ -2347,7 +2506,9 @@ func (d *document) imageResourceFrom(full, url string, post func(func())) editor
 		Loading: true,
 		Local:   true,
 	}
+	request := new(byte)
 	d.imgCache[url] = cachedImage{
+		full: full, request: request,
 		modNano:  modNano,
 		size:     size,
 		loading:  true,
@@ -2371,21 +2532,22 @@ func (d *document) imageResourceFrom(full, url string, post func(func())) editor
 			return
 		}
 		post(func() {
-			if d.closed.Load() {
+			// A replacement or eviction can supersede a decode even when file
+			// size and modification time are identical.
+			if d.closed.Load() || d.imgCache[url].request != request {
 				return
 			}
 			if decoded.HasVisual() {
 				decoded.LoadedAt = time.Now()
 			}
-			if d.imgCache == nil {
-				d.imgCache = make(map[string]cachedImage)
-			}
 			d.imgCache[url] = cachedImage{
+				full:     full,
 				modNano:  modNano,
 				size:     size,
 				lastUsed: d.imgClock,
 				resource: decoded,
 			}
+			d.trimCardImages(url)
 			d.invalidateImage(url)
 		})
 	}()
@@ -2408,7 +2570,7 @@ func (d *document) probeImageFrom(full, url string) editor.ImageResource {
 		return editor.ImageResource{Problem: editor.ImageUnreadable, Local: true}
 	}
 	modNano, size := info.ModTime().UnixNano(), info.Size()
-	if c, ok := d.imgCache[url]; ok && c.modNano == modNano && c.size == size {
+	if c, ok := d.imgCache[url]; ok && c.full == full && c.modNano == modNano && c.size == size {
 		return c.resource
 	}
 	w, h := d.probeLocalImageDims(full, modNano, size)

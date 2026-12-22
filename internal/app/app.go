@@ -112,11 +112,13 @@ type App struct {
 	// Knowledge cards index, modal/picker state, and virtual image holders (cards.go).
 	cardIndex       *cards.Index
 	cardGen         uint64
+	cardImgDirty    bool
 	cardUI          cardLibraryState
 	cardModal       cardModalState
 	cardPicker      cardPickerState
 	cardDeleteModal cardDeleteModalState
 	cardImgDocs     map[string]*document
+	cardLightbox    editor.ImageViewer
 
 	cfg                 Config
 	startupPending      string
@@ -177,7 +179,7 @@ type App struct {
 	// frame; dropped whenever files change.
 	imgResolved map[imageKey]resolvedImage
 	imgRefGen   uint64
-	imgRefCache map[string]cachedImageRefCount
+	imgRefCache imageRefIndex
 	// selfWrites remembers the files ArcMD just wrote, so its own asset
 	// writes do not trigger attachment relinking.
 	selfWrites map[string]time.Time
@@ -1139,7 +1141,11 @@ func (a *App) flushCurrent() bool {
 	if a.doc == nil || a.doc.loadErr != nil {
 		return true
 	}
-	a.doc.ed.UnmarkText()
+	if a.doc.isMDZ() {
+		a.doc.mdz.unmarkAll()
+	} else {
+		a.doc.ed.UnmarkText()
+	}
 	if err := a.doc.save(); err != nil {
 		if errors.Is(err, errConflict) || errors.Is(err, errMissing) {
 			a.notify("「%s」%v，请先在文档上方选择保留哪个版本。", a.doc.title(), err)
@@ -1147,6 +1153,12 @@ func (a *App) flushCurrent() bool {
 			a.notify("保存 %s 失败。%v", a.doc.title(), err)
 		}
 		return false
+	}
+	if a.doc.isMDZ() {
+		if full, err := resolveFile(a.doc.space, a.doc.rel); err == nil {
+			a.markSelfWrite(full)
+		}
+		a.flushMDZNotice(a.doc)
 	}
 	a.syncSavedSearch(a.doc)
 	a.followTitle()
@@ -1332,7 +1344,6 @@ func (a *App) probeImageResourceFor(d *document, url string) editor.ImageResourc
 func (a *App) invalidateResolvedImages() {
 	a.imgResolved = nil
 	a.imgRefGen++
-	clear(a.imgRefCache)
 	a.invalidateNoteTargets()
 }
 
@@ -1351,7 +1362,6 @@ func (a *App) refreshTree() {
 	a.treeEpoch++
 	a.treeFor = ""
 	a.imgRefGen++
-	clear(a.imgRefCache)
 	a.invalidatePageDBCache("")
 	a.invalidateNoteTargets()
 	a.syncTree()

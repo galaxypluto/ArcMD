@@ -35,6 +35,19 @@ https://github.com/user-attachments/assets/3054c150-eaed-4c51-ad8c-69cd7e30afee
 >
 > The Browser Company 宣布 Arc 步入维护模式的那天，我们不舍得那些竖向侧栏、多彩 Space、全局收藏与安静克制的呼吸感。于是用纯 Go 与 [MyGo](https://github.com/egoist/mygo) Native UI，在本地文档编辑的世界里把它延续下去——献给相信「软件应该有审美与触感」的创作者。
 
+<table>
+  <tr>
+    <td width="76" align="center" valign="middle">
+      <a href="https://kestray.wl.do"><img src="https://kestray.wl.do/media/kestray-64.png" width="52" height="52" alt="Kestray" /></a>
+    </td>
+    <td>
+      <strong>✨ 如果觉得产品不错，也可以支持下我的其他产品：<a href="https://kestray.wl.do">Kestray</a></strong><br>
+      按下快捷键，马上搜到电脑里的任何线索——文件、按意思找的内容、录音里说过的话，还有视频里的那一句字幕。<strong>一句话、一段录音、一帧字幕，毫秒直达。</strong><br><br>
+      <a href="https://kestray.wl.do"><img src="https://img.shields.io/badge/%E7%AB%8B%E5%8D%B3%E4%BD%93%E9%AA%8C_Kestray-kestray.wl.do-F25F11" alt="立即体验 Kestray" /></a>
+    </td>
+  </tr>
+</table>
+
 ## Homebrew
 
 桌面版需要 macOS 13 或更高版本。安装已公证的原生应用时会同时链接 `arcmd` 命令行工具。
@@ -48,6 +61,16 @@ brew install --cask ciao1019/tap/arcmd
 ```sh
 brew install ciao1019/tap/arcmd-cli
 ```
+
+## 图片查看与批注
+
+打开正文图片或知识卡片封面，可以缩放、拖动和切换图片。用「批注」添加手绘线条、箭头、矩形、椭圆或文字。选择「保存副本」会保留原图和现有引用。
+
+裁剪、旋转或批注共享的本地 PNG、JPEG 时，如果选择覆盖，先查看引用列表。选择「仅覆盖当前引用」会生成新文件，只更新选中的位置。选择「覆盖全部引用」会替换原文件，原图备份在「最近删除」。
+
+覆盖前会重新检查引用。如果确认期间引用列表变了，请核对新列表。无法读取原图时，批注会保留，可以重试或另存预览副本。裁剪保存失败也会保留选区。
+
+在资料库或卡片选择器中快速编辑时，图片修改随卡片一起保存。取消编辑会丢弃暂存的修改，明确选择「保存副本」写出的文件会保留。卡片在其他地方被改动后，ArcMD 会停止写回，保留外部修改。
 
 ## 知识卡片
 

@@ -199,6 +199,14 @@ type App struct {
 	// over the content while the pointer is at the window's edge.
 	sidebarHidden bool
 	sidebarResize sidebarResize
+	// navMorph coordinates the staggered flight transition between the left
+	// sidebar and the top tab bar (navmorph.go).
+	navMorph                    navMorphState
+	topTabScroll                uistate.ScrollPosition
+	topExpandedFolder           map[string]string
+	topTabs, sideRows           navAnchors
+	topFavScroll                uistate.ScrollPosition
+	topFavorites, sideFavorites navAnchors
 	// windowWidth is the last known window width, so layout can clamp the
 	// sidebar outside a view callback without calling ui.Current.
 	windowWidth float32
@@ -236,7 +244,9 @@ type App struct {
 	home     spaceHomeState
 	// qa is the panel of questions about the space (qa.go).
 	qa qaState
-	// rightPanelShown is the animated width of whichever right-side dock (QA or comments) is visible.
+	// gitPanel is the built-in Git right drawer (gitpanel.go, gitrail.go, gitanim.go).
+	gitPanel gitPanelState
+	// rightPanelShown is the animated width of whichever right-side dock (QA, comments, or Git) is visible.
 	rightPanelShown float32
 	lastRightPanel  uint8
 	// pager is the strip of spaces the sidebar pages along (spaceswitch.go),
@@ -543,6 +553,9 @@ func New(cfg Config) (*App, error) {
 	a.initPlugins()
 	a.reloadPlugins()
 	a.syncTree()
+	if !cfg.Phone {
+		a.syncGitSpace()
+	}
 	a.loadReadingPositions()
 	skipRestore := false
 	if guard := a.startupGuardPath(); guard != "" {
@@ -2283,6 +2296,7 @@ func (a *App) switchSpaceOnly(id string) bool {
 	a.renaming = ""
 	a.openAfterRename = ""
 	a.syncTree()
+	a.syncGitSpace()
 	a.ensureSplitRestored(next)
 	a.pager.swipe = 0
 	a.pagerSettle(a.spaceIndex(id), from)
